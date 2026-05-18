@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>GoalTrack — Admin Portal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"/>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet"/>
+  <link rel="stylesheet" href="css/style.css"/>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar" id="sidebar"></aside>
+  <div class="main-content">
+    <header class="topbar" id="topbar"></header>
+    <main class="page-content" id="pageContent"></main>
+  </div>
+</div>
+<div class="toast-container" id="toastContainer"></div>
+
+<!-- Unlock Modal -->
+<div class="modal-overlay" id="unlockModal">
+  <div class="modal" style="max-width:440px">
+    <div class="modal-header"><h3>Unlock Goal</h3><button class="btn btn-icon btn-secondary" onclick="closeModal('unlockModal')">✕</button></div>
+    <div class="modal-body"><p class="text-sm mb-12" id="unlockInfo"></p><div class="form-group"><label class="form-label">Reason</label><textarea id="unlockReason" class="form-control" rows="2" placeholder="Why is this being unlocked?"></textarea></div></div>
+    <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal('unlockModal')">Cancel</button><button class="btn btn-warning" onclick="confirmUnlock()">Unlock</button></div>
+  </div>
+</div>
+
+<script src="js/data.js"></script>
+<script src="js/auth.js"></script>
+<script src="js/ui.js"></script>
+<script>
+DB.init();
+const session = Auth.requireAuth(['admin']);
+if(!session) throw new Error('No access');
+const me = Auth.getCurrentUser();
+let currentView='dashboard', unlockGoalId=null;
+
+renderSidebar('admin','dashboard');
+renderTopbar('Admin Dashboard');
+navigateTo('dashboard');
+
+function navigateTo(v){
+  currentView=v;
+  document.querySelectorAll('.nav-item').forEach(n=>n.classList.remove('active'));
+  document.getElementById('nav-'+v)?.classList.add('active');
+  const p=document.getElementById('pageContent');
+  const t={dashboard:'Admin Dashboard',employees:'Employee Overview',cycles:'Cycle Management',reports:'Reports & Export',analytics:'Analytics',audit:'Audit Trail',escalations:'Escalations',notifications:'Notifications'};
+  renderTopbar(t[v]||'Dashboard');
+  ({dashboard:renderDash,employees:renderEmployees,cycles:renderCycles,reports:renderReports,analytics:renderAnalytics,audit:renderAudit,escalations:renderEscalations,notifications:renderNotifs})[v]?.(p);
+}
+
+function renderDash(el){
+  const users=DB.Users.getAll();
+  const goals=DB.Goals.getAll();
+  const emps=users.filter(u=>u.role==='employee');
+  const approved=goals.filter(g=>g.status==='approved');
+  const pending=goals.filter(g=>g.status==='submitted');
+  const withGoals=new Set(goals.map(g=>g.employeeId)).size;
+
+  el.innerHTML=`
+    <div class="page-header"><h1>Admin Dashboard</h1><p>Organization-wide goal tracking overview</p></div>
+    <div class="stats-grid">
+      <div class="stat-card"><div class="stat-icon blue">${ICONS.users}</div><div><div class="stat-value">${emps.length}</div><div class="stat-label">Employees</div></div></div>
+      <div class="stat-card"><div class="stat-icon green">${ICONS.target}</div><div><div class="stat-value">${goals.length}</div><div class="stat-label">Total Goals</div></div></div>
+      <div class="stat-card"><div class="stat-icon yellow"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></div><div><div class="stat-value">${pending.length}</div><div class="stat-label">Pending Approval</div></div></div>
+      <div class="stat-card"><div class="stat-icon green">${ICONS.check}</div><div><div class="stat-value">${approved.length}</div><div class="stat-label">Approved Goals</div></div></div>
+      <div class="stat-card"><div class="stat-icon purple">${ICONS.chart}</div><div><div class="stat-value">${withGoals}</div><div class="stat-label">Employees w/ Goals</div></div></div>
+      <div class="stat-card"><div class="stat-icon cyan"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></div><div><div class="stat-value">${emps.length-withGoals}</div><div class="stat-label">No Goals Yet</div></div></div>
+    </div>
+    <div class="card mb-24">
+      <div class="card-header"><span class="card-title flex items-center gap-8">${ICONS.chart} Completion Heatmap (Q3 Check-ins)</span></div>
+      <div class="heatmap-grid">
+        ${emps.map(emp=>{
+          const eg=DB.Goals.getByEmployee(emp.id).filter(g=>g.status==='approved');
+          const filled=eg.filter(g=>g.achievements?.Q3?.actual!==null&&g.achievements?.Q3?.actual!==undefined).length;
+          const pct=eg.length?Math.round(filled/eg.length*100):0;
+          const cls=pct===100?'complete':pct>0?'partial':'none';
+          return `<div class="heatmap-cell ${cls}"><div class="heatmap-name">${emp.name}</div><div class="heatmap-pct">${pct}%</div><div class="text-xs text-muted">${filled}/${eg.length} goals</div></div>`;
+        }).join('')}
+      </div>
+    </div>`;
+}
+
+function renderEmployees(el){
+  const users=DB.Users.getAll();
+  el.innerHTML=`<div class="page-header flex justify-between items-center"><div><h1>Employee Overview</h1><p>All users and their goal status</p></div><input type="text" class="search-input" placeholder="Search employees..." onkeyup="filterUI(this.value)"></div>
+    <div class="table-wrap"><table><thead><tr><th>Name</th><th>Role</th><th>Dept</th><th>Manager</th><th>Goals</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+      ${users.map(u=>{
+        const mg=u.managerId?DB.Users.getById(u.managerId):null;
+        const eg=DB.Goals.getByEmployee(u.id);
+        const app=eg.filter(g=>g.status==='approved').length;
+        return `<tr class="filterable-item"><td><div class="flex items-center gap-8"><div class="avatar" style="width:28px;height:28px;font-size:.7rem">${u.avatar}</div><div><div class="font-600 text-sm">${u.name}</div><div class="text-xs text-muted">${u.email}</div></div></div></td><td><span class="badge ${u.role==='admin'?'badge-warning':u.role==='manager'?'badge-info':'badge-neutral'}">${u.role}</span></td><td>${u.department}</td><td>${mg?mg.name:'—'}</td><td>${eg.length} (${app} approved)</td><td>${eg.length===0?'<span class="badge badge-danger">No goals</span>':app===eg.length?'<span class="badge badge-success">All approved</span>':'<span class="badge badge-warning">In progress</span>'}</td><td>${eg.filter(g=>g.status==='approved').length?`<button class="btn btn-sm btn-secondary" onclick="showUnlock('${u.id}')">Unlock</button>`:''}</td></tr>`;
+      }).join('')}
+    </tbody></table></div>`;
+}
+
+function showUnlock(userId){
+  const goals=DB.Goals.getByEmployee(userId).filter(g=>g.status==='approved');
+  if(!goals.length){showToast('No locked goals','info');return;}
+  unlockGoalId=goals[0].id;
+  const g=goals[0];const emp=DB.Users.getById(userId);
+  document.getElementById('unlockInfo').textContent=`Unlock "${g.title}" for ${emp?.name||'user'}?`;
+  document.getElementById('unlockReason').value='';
+  openModal('unlockModal');
+}
+function confirmUnlock(){
+  const g=DB.Goals.getById(unlockGoalId);if(!g)return;
+  const reason=document.getElementById('unlockReason').value.trim();
+  g.status='draft'; g.approvedAt=null; g.approvedBy=null;
+  DB.Goals.upsert(g);
+  DB.Audit.log('Goal unlocked by admin','goal',g.id,me.id,`Reason: ${reason||'Admin override'}`);
+  DB.Notifications.add(g.employeeId,`Your goal "${g.title}" has been unlocked by Admin. You can now edit it.`,'warning');
+  closeModal('unlockModal');showToast('Goal unlocked','success');navigateTo('employees');
+}
+
+function renderCycles(el){
+  const c=DB.Cycles.get();
+  el.innerHTML=`<div class="page-header"><h1>Cycle Management</h1><p>Control goal setting and check-in windows</p></div>
+    <div class="card mb-16"><div class="card-header"><span class="card-title flex items-center gap-8">${ICONS.calendar} FY ${c.currentYear}</span></div>
+      <div class="flex items-center justify-between mb-16" style="padding:12px 16px;border-radius:var(--r-sm);background:var(--bg-card)">
+        <div><div class="font-600">Goal Setting Window</div><div class="text-xs text-muted">Allow employees to create and submit goals</div></div>
+        <button class="btn btn-sm ${c.goalSettingOpen?'btn-danger':'btn-success'}" onclick="toggleGS()">${c.goalSettingOpen?'Close Window':'Open Window'}</button>
+      </div>
+      <h4 class="mb-12">Quarterly Check-in Windows</h4>
+      ${Object.entries(c.quarters).map(([q,v])=>`
+        <div class="flex items-center justify-between mb-8" style="padding:10px 16px;border-radius:var(--r-sm);background:var(--bg-card)">
+          <div><span class="font-600">${v.label}</span></div>
+          <button class="btn btn-sm ${v.open?'btn-danger':'btn-success'}" onclick="toggleQ('${q}')">${v.open?'Close':'Open'}</button>
+        </div>`).join('')}
+    </div>
+    <div class="card"><div class="card-header"><span class="card-title flex items-center gap-8">${ICONS.alert} Data Management</span></div>
+      <button class="btn btn-danger" onclick="if(confirm('Reset ALL data to seed? This cannot be undone.')){DB.reset();showToast('Data reset','info');navigateTo('dashboard')}">Reset All Data</button>
+    </div>`;
+}
+function toggleGS(){DB.Cycles.toggleGoalSetting();showToast('Goal setting window toggled','info');navigateTo('cycles');}
+function toggleQ(q){DB.Cycles.toggleQuarter(q);showToast(`${q} window toggled`,'info');navigateTo('cycles');}
+
+function renderReports(el){
+  el.innerHTML=`<div class="page-header"><h1>Reports & Export</h1><p>Download achievement data</p></div>
+    <div class="card mb-16"><div class="card-header"><span class="card-title flex items-center gap-8">${ICONS.file} Achievement Report</span><button class="btn btn-primary" onclick="exportCSV()">Export CSV</button></div>
+      <p class="text-sm text-secondary">Export Planned Target vs Actual Achievement for all employees across all quarters.</p>
+    </div>
+    <div class="card"><div class="card-header"><span class="card-title flex items-center gap-8">${ICONS.clipboard} Completion Dashboard</span></div>
+      <div class="table-wrap"><table><thead><tr><th>Employee</th><th>Q1</th><th>Q2</th><th>Q3</th><th>Q4</th></tr></thead><tbody>
+        ${DB.Users.getAll().filter(u=>u.role==='employee').map(u=>{
+          const eg=DB.Goals.getByEmployee(u.id).filter(g=>g.status==='approved');
+          return `<tr><td class="font-600 text-sm">${u.name}</td>${['Q1','Q2','Q3','Q4'].map(q=>{
+            const filled=eg.filter(g=>g.achievements?.[q]?.actual!==null&&g.achievements?.[q]?.actual!==undefined).length;
+            const pct=eg.length?Math.round(filled/eg.length*100):0;
+            return `<td><span class="badge ${pct===100?'badge-success':pct>0?'badge-warning':'badge-neutral'}">${pct}%</span></td>`;
+          }).join('')}</tr>`;
+        }).join('')}
+      </tbody></table></div>
+    </div>`;
+}
+
+function exportCSV(){
+  const goals=DB.Goals.getAll();
+  let csv='Employee,Department,Goal Title,Thrust Area,UoM,Target,Weightage,Status';
+  ['Q1','Q2','Q3','Q4'].forEach(q=>csv+=`,${q} Actual,${q} Status,${q} Score`);
+  csv+='\n';
+  goals.forEach(g=>{
+    const emp=DB.Users.getById(g.employeeId);
+    let row=`"${emp?.name||''}","${emp?.department||''}","${g.title}","${g.thrustArea}","${g.uom}","${g.target}",${g.weightage},"${g.status}"`;
+    ['Q1','Q2','Q3','Q4'].forEach(q=>{
+      const ach=g.achievements?.[q];
+      const sc=DB.Scoring.compute(g,q);
+      row+=`,${ach?.actual??''},${ach?.status??''},${sc!==null?sc.toFixed(1):''}`;
+    });
+    csv+=row+'\n';
+  });
+  const blob=new Blob([csv],{type:'text/csv'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='achievement_report.csv';a.click();
+  showToast('CSV exported','success');
+}
+
+function renderAnalytics(el){
+  const goals=DB.Goals.getAll().filter(g=>g.status==='approved');
+  const emps=DB.Users.getAll().filter(u=>u.role==='employee');
+
+  // QoQ trend data
+  const qScores=['Q1','Q2','Q3','Q4'].map(q=>{
+    const scores=emps.map(e=>{const eg=goals.filter(g=>g.employeeId===e.id);return DB.Scoring.overallScore(eg,q);}).filter(s=>s!==null);
+    return scores.length?scores.reduce((a,b)=>a+b,0)/scores.length:null;
+  });
+
+  // Thrust area distribution
+  const thrustCounts={};
+  goals.forEach(g=>{thrustCounts[g.thrustArea]=(thrustCounts[g.thrustArea]||0)+1;});
+
+  // Status distribution
+  const statusCounts={not_started:0,on_track:0,completed:0};
+  goals.forEach(g=>{const ach=g.achievements?.Q3;if(ach?.status)statusCounts[ach.status]++;});
+
+  el.innerHTML=`<div class="page-header"><h1>Analytics</h1><p>Organization-wide goal insights</p></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:24px">
+      <div class="card"><div class="card-header"><span class="card-title flex items-center gap-8">${ICONS.chart} QoQ Achievement Trend</span></div><canvas id="trendChart" height="200"></canvas></div>
+      <div class="card"><div class="card-header"><span class="card-title flex items-center gap-8">${ICONS.target} Goals by Thrust Area</span></div><canvas id="thrustChart" height="200"></canvas></div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+      <div class="card"><div class="card-header"><span class="card-title flex items-center gap-8">${ICONS.analytics} Q3 Status Distribution</span></div><canvas id="statusChart" height="200"></canvas></div>
+      <div class="card"><div class="card-header"><span class="card-title flex items-center gap-8">${ICONS.users} Manager Check-in Rates</span></div>
+        <div class="table-wrap"><table><thead><tr><th>Manager</th><th>Team Size</th><th>Check-ins</th><th>Rate</th></tr></thead><tbody>
+          ${DB.Users.getAll().filter(u=>u.role==='manager').map(m=>{
+            const t=DB.Users.getByManager(m.id);
+            const ci=DB.Checkins.getByManager(m.id).filter(c=>c.quarter==='Q3').length;
+            const totalGoals=t.reduce((s,e)=>s+DB.Goals.getByEmployee(e.id).filter(g=>g.status==='approved').length,0);
+            const rate=totalGoals?Math.round(ci/totalGoals*100):0;
+            return `<tr><td class="font-600 text-sm">${m.name}</td><td>${t.length}</td><td>${ci}/${totalGoals}</td><td><span class="badge ${rate>=80?'badge-success':rate>=50?'badge-warning':'badge-danger'}">${rate}%</span></td></tr>`;
+          }).join('')}
+        </tbody></table></div>
+      </div>
+    </div>`;
+
+  // Draw charts
+  setTimeout(()=>{
+    if(typeof Chart==='undefined')return;
+    new Chart(document.getElementById('trendChart'),{type:'line',data:{labels:['Q1','Q2','Q3','Q4'],datasets:[{label:'Avg Score %',data:qScores,borderColor:'#3b82f6',backgroundColor:'rgba(59,130,246,0.1)',fill:true,tension:0.4}]},options:{plugins:{legend:{labels:{color:'#94a3b8'}}},scales:{y:{beginAtZero:true,max:120,ticks:{color:'#64748b'}},x:{ticks:{color:'#64748b'}}}}});
+    new Chart(document.getElementById('thrustChart'),{type:'doughnut',data:{labels:Object.keys(thrustCounts),datasets:[{data:Object.values(thrustCounts),backgroundColor:['#3b82f6','#10b981','#f59e0b','#ef4444','#8b5cf6','#06b6d4','#f97316','#6366f1']}]},options:{plugins:{legend:{position:'right',labels:{color:'#94a3b8',boxWidth:12}}}}});
+    new Chart(document.getElementById('statusChart'),{type:'bar',data:{labels:['Not Started','On Track','Completed'],datasets:[{data:[statusCounts.not_started,statusCounts.on_track,statusCounts.completed],backgroundColor:['#64748b','#3b82f6','#10b981']}]},options:{plugins:{legend:{display:false}},scales:{y:{beginAtZero:true,ticks:{color:'#64748b'}},x:{ticks:{color:'#64748b'}}}}});
+  },100);
+}
+
+function renderAudit(el){
+  const logs=DB.Audit.getAll();
+  el.innerHTML=`<div class="page-header"><h1>Audit Trail</h1><p>All system changes tracked with timestamps</p></div>
+    <div class="table-wrap"><table><thead><tr><th>Timestamp</th><th>Action</th><th>Type</th><th>Performed By</th><th>Details</th></tr></thead><tbody>
+      ${logs.map(l=>{
+        const by=DB.Users.getById(l.performedBy);
+        return `<tr><td class="text-xs">${new Date(l.performedAt).toLocaleString('en-IN')}</td><td class="font-600 text-sm">${l.action}</td><td><span class="badge badge-info">${l.targetType}</span></td><td>${by?.name||l.performedBy}</td><td class="text-sm text-secondary">${l.details||'—'}</td></tr>`;
+      }).join('')}
+    </tbody></table></div>`;
+}
+
+function renderEscalations(el){
+  DB.Escalations.checkAll();
+  const escs=DB.Escalations.getAll();
+  el.innerHTML=`<div class="page-header flex justify-between items-center"><div><h1>Escalations</h1><p>Auto-triggered alerts for overdue actions</p></div><input type="text" class="search-input" placeholder="Search escalations..." onkeyup="filterUI(this.value)"></div>
+    ${escs.length===0?'<div class="empty-state card"><div class="empty-text text-muted">No escalations</div></div>'
+      :`<div class="table-wrap"><table><thead><tr><th>Type</th><th>Employee</th><th>Manager</th><th>Message</th><th>Status</th><th>Action</th></tr></thead><tbody>
+        ${escs.map(e=>{
+          const emp=DB.Users.getById(e.employeeId);
+          const mgr=DB.Users.getById(e.managerId);
+          return `<tr class="filterable-item"><td><span class="badge badge-warning">${e.type}</span></td><td>${emp?.name||'—'}</td><td>${mgr?.name||'—'}</td><td class="text-sm">${e.message}</td><td>${e.resolved?'<span class="badge badge-success">Resolved</span>':'<span class="badge badge-danger">Open</span>'}</td><td>${!e.resolved?`<button class="btn btn-sm btn-success" onclick="resolveEsc('${e.id}')">Resolve</button>`:''}</td></tr>`;
+        }).join('')}
+      </tbody></table></div>`}`;
+}
+function resolveEsc(id){DB.Escalations.resolve(id);showToast('Escalation resolved','success');navigateTo('escalations');}
+
+function renderNotifs(el){
+  const notifs=DB.Notifications.getForUser(me.id);
+  el.innerHTML=`<div class="page-header flex justify-between items-center"><div><h1>Notifications</h1></div><button class="btn btn-sm btn-secondary" onclick="DB.Notifications.markAllRead('${me.id}');navigateTo('notifications')">Mark all read</button></div>
+    ${notifs.length===0?'<div class="empty-state card"><div class="empty-text text-muted">No notifications</div></div>'
+      :notifs.map(n=>`<div class="goal-card ${n.read?'':'pending'}" style="padding:14px;margin-bottom:6px"><div class="flex justify-between items-center"><span class="text-sm">${n.message}</span><span class="text-xs text-muted">${timeAgo(n.createdAt)}</span></div></div>`).join('')}`;
+}
+function filterUI(q){
+  const query=q.toLowerCase();
+  document.querySelectorAll('.filterable-item').forEach(el=>{el.style.display=el.textContent.toLowerCase().includes(query)?'':'none';});
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>GoalTrack — Manager Portal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"/>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet"/>
+  <link rel="stylesheet" href="css/style.css"/>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar" id="sidebar"></aside>
+  <div class="main-content">
+    <header class="topbar" id="topbar"></header>
+    <main class="page-content" id="pageContent"></main>
+  </div>
+</div>
+<div class="toast-container" id="toastContainer"></div>
+
+<!-- Inline Edit Modal -->
+<div class="modal-overlay" id="editModal">
+  <div class="modal" style="max-width:500px">
+    <div class="modal-header"><h3>Edit Goal</h3><button class="btn btn-icon btn-secondary" onclick="closeModal('editModal')">✕</button></div>
+    <div class="modal-body">
+      <p class="text-sm mb-12" id="emGoalTitle"></p>
+      <div class="form-row">
+        <div class="form-group"><label class="form-label">Target</label><input id="emTarget" class="form-control"/></div>
+        <div class="form-group"><label class="form-label">Weightage (%)</label><input id="emWeight" type="number" class="form-control" min="10" max="100"/></div>
+      </div>
+    </div>
+    <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal('editModal')">Cancel</button><button class="btn btn-primary" onclick="saveInlineEdit()">Save</button></div>
+  </div>
+</div>
+
+<!-- Reject Modal -->
+<div class="modal-overlay" id="rejectModal">
+  <div class="modal" style="max-width:460px">
+    <div class="modal-header"><h3>Return for Rework</h3><button class="btn btn-icon btn-secondary" onclick="closeModal('rejectModal')">✕</button></div>
+    <div class="modal-body"><div class="form-group"><label class="form-label">Reason / Feedback</label><textarea id="rejectReason" class="form-control" rows="3" placeholder="Explain what needs to change…"></textarea></div></div>
+    <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal('rejectModal')">Cancel</button><button class="btn btn-danger" onclick="confirmReject()">Return</button></div>
+  </div>
+</div>
+
+<!-- Check-in Comment Modal -->
+<div class="modal-overlay" id="ciModal">
+  <div class="modal" style="max-width:500px">
+    <div class="modal-header"><h3>Check-in Comment</h3><button class="btn btn-icon btn-secondary" onclick="closeModal('ciModal')">✕</button></div>
+    <div class="modal-body"><p class="text-sm mb-8" id="ciInfo"></p><div class="form-group"><label class="form-label">Your Feedback</label><textarea id="ciComment" class="form-control" rows="4" placeholder="Document the discussion…"></textarea></div></div>
+    <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal('ciModal')">Cancel</button><button class="btn btn-primary" onclick="saveCheckin()">Submit Comment</button></div>
+  </div>
+</div>
+
+<!-- Shared Goal Modal -->
+<div class="modal-overlay" id="sharedModal">
+  <div class="modal" style="max-width:560px">
+    <div class="modal-header"><h3>Push Shared Goal</h3><button class="btn btn-icon btn-secondary" onclick="closeModal('sharedModal')">✕</button></div>
+    <div class="modal-body">
+      <div class="form-group"><label class="form-label">Thrust Area</label><select id="sgThrust" class="form-control"><option value="">Select…</option></select></div>
+      <div class="form-group"><label class="form-label">Goal Title</label><input id="sgTitle" class="form-control" placeholder="Department KPI title"/></div>
+      <div class="form-group"><label class="form-label">Description</label><textarea id="sgDesc" class="form-control" rows="2"></textarea></div>
+      <div class="form-row">
+        <div class="form-group"><label class="form-label">UoM</label><select id="sgUom" class="form-control"><option value="min_numeric">Numeric (Higher)</option><option value="min_percent">% (Higher)</option><option value="max_numeric">Numeric (Lower)</option><option value="zero">Zero-based</option><option value="timeline">Timeline</option></select></div>
+        <div class="form-group"><label class="form-label">Target</label><input id="sgTarget" class="form-control"/></div>
+      </div>
+      <div class="form-group"><label class="form-label">Push to Employees</label><div id="sgEmployees"></div></div>
+    </div>
+    <div class="modal-footer"><button class="btn btn-secondary" onclick="closeModal('sharedModal')">Cancel</button><button class="btn btn-primary" onclick="pushSharedGoal()">Push Goal</button></div>
+  </div>
+</div>
+
+<script src="js/data.js"></script>
+<script src="js/auth.js"></script>
+<script src="js/ui.js"></script>
+<script>
+DB.init();
+const session = Auth.requireAuth(['manager']);
+if(!session) throw new Error('No access');
+const me = Auth.getCurrentUser();
+const team = DB.Users.getByManager(me.id);
+let currentView='dashboard', activeQuarter='Q3', editGoalId=null, rejectGoalId=null, ciGoalId=null, ciEmpId=null;
+
+renderSidebar('manager','dashboard');
+renderTopbar('Team Dashboard');
+navigateTo('dashboard');
+
+function navigateTo(v){
+  currentView=v;
+  document.querySelectorAll('.nav-item').forEach(n=>n.classList.remove('active'));
+  document.getElementById('nav-'+v)?.classList.add('active');
+  const p=document.getElementById('pageContent');
+  const t={dashboard:'Team Dashboard',team:'Team Goals',approvals:'Pending Approvals',checkins:'Quarterly Check-ins','shared-goals':'Shared Goals',notifications:'Notifications'};
+  renderTopbar(t[v]||'Dashboard');
+  ({dashboard:renderDash,team:renderTeam,approvals:renderApprovals,checkins:renderCheckinView,'shared-goals':renderShared,notifications:renderNotifs})[v]?.(p);
+}
+
+function renderDash(el){
+  const allGoals=DB.Goals.getByManager(me.id);
+  const pending=allGoals.filter(g=>g.status==='submitted');
+  const approved=allGoals.filter(g=>g.status==='approved');
+  el.innerHTML=`
+    <div class="page-header"><h1>Team Dashboard</h1><p>${me.designation} · ${me.department} · ${team.length} direct reports</p></div>
+    <div class="stats-grid">
+      <div class="stat-card"><div class="stat-icon blue">${ICONS.users}</div><div><div class="stat-value">${team.length}</div><div class="stat-label">Team Members</div></div></div>
+      <div class="stat-card"><div class="stat-icon yellow"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></div><div><div class="stat-value">${pending.length}</div><div class="stat-label">Pending Approvals</div></div></div>
+      <div class="stat-card"><div class="stat-icon green">${ICONS.check}</div><div><div class="stat-value">${approved.length}</div><div class="stat-label">Approved Goals</div></div></div>
+      <div class="stat-card"><div class="stat-icon purple">${ICONS.target}</div><div><div class="stat-value">${allGoals.length}</div><div class="stat-label">Total Goals</div></div></div>
+    </div>
+    <div class="card"><div class="card-header"><span class="card-title flex items-center gap-8">${ICONS.users} Team Members</span><input type="text" class="search-input" placeholder="Search team..." onkeyup="filterUI(this.value)"></div>
+      <div class="table-wrap"><table><thead><tr><th>Employee</th><th>Goals</th><th>Status</th><th>${activeQuarter} Score</th></tr></thead><tbody>
+        ${team.map(emp=>{
+          const eg=DB.Goals.getByEmployee(emp.id);
+          const app=eg.filter(g=>g.status==='approved');
+          const pend=eg.filter(g=>g.status==='submitted').length;
+          const sc=DB.Scoring.overallScore(app,activeQuarter);
+          const sl=DB.Scoring.label(sc);
+          return `<tr class="filterable-item">
+            <td><div class="flex items-center gap-12"><div class="avatar">${emp.avatar}</div><div><div class="font-600 text-sm">${emp.name}</div><div class="text-xs text-muted">${emp.designation}</div></div></div></td>
+            <td>${eg.length} total / ${app.length} approved</td>
+            <td>${pend>0?`<span class="badge badge-warning">${pend} pending</span>`:'<span class="badge badge-success">Up to date</span>'}</td>
+            <td>${sc!==null?`<span class="font-600 ${sl.cls==='excellent'||sl.cls==='good'?'text-success':sl.cls==='warning'?'text-warning':'text-danger'}">${sc.toFixed(0)}%</span> <span class="text-xs text-muted">${sl.text}</span>`:'—'}</td>
+          </tr>`;
+        }).join('')}
+      </tbody></table></div>
+    </div>`;
+}
+
+function renderTeam(el){
+  el.innerHTML=`<div class="page-header"><h1>Team Goals</h1><p>View all goals across your team</p></div>
+    <div class="quarter-tabs mb-24">${['Q1','Q2','Q3','Q4'].map(q=>`<button class="quarter-btn ${q===activeQuarter?'active':''}" onclick="activeQuarter='${q}';navigateTo('team')">${q}</button>`).join('')}</div>
+    <div class="mb-16"><input type="text" class="search-input w-full" placeholder="Search goals or team members..." onkeyup="filterUI(this.value)"></div>
+    ${team.map(emp=>{
+      const eg=DB.Goals.getByEmployee(emp.id).filter(g=>g.status==='approved');
+      if(!eg.length) return '';
+      return `<div class="card mb-16 filterable-item"><div class="card-header"><span class="card-title flex items-center gap-8"><span class="avatar" style="width:28px;height:28px;font-size:.7rem">${emp.avatar}</span>${emp.name}</span></div>
+        ${eg.map(g=>{const s=DB.Scoring.compute(g,activeQuarter);return `<div class="goal-card locked"><div class="goal-card-header"><div><div class="goal-title">${g.title}</div><div class="goal-meta mt-4"><span class="chip">${g.thrustArea}</span><span class="chip">${uomLabel(g.uom)}</span><span class="chip">W:${g.weightage}%</span></div></div></div>${scoreBar(s)}</div>`;}).join('')}
+      </div>`;
+    }).join('')||'<div class="empty-state card"><div class="empty-text text-muted">No approved goals yet.</div></div>'}`;
+}
+
+function renderApprovals(el){
+  const pending=DB.Goals.getPendingApproval(me.id);
+  const grouped={};
+  pending.forEach(g=>{if(!grouped[g.employeeId])grouped[g.employeeId]=[];grouped[g.employeeId].push(g);});
+  el.innerHTML=`<div class="page-header flex justify-between items-center"><div><h1>Pending Approvals</h1><p>${pending.length} goal(s) awaiting your review</p></div><input type="text" class="search-input" placeholder="Search approvals..." onkeyup="filterUI(this.value)"></div>
+    ${pending.length===0?'<div class="empty-state card"><div class="empty-text text-muted">No pending approvals</div></div>'
+      :Object.entries(grouped).map(([empId,goals])=>{
+        const emp=DB.Users.getById(empId);
+        const totalW=goals.reduce((s,g)=>s+g.weightage,0);
+        const allEmpGoals=DB.Goals.getByEmployee(empId);
+        const fullW=allEmpGoals.reduce((s,g)=>s+g.weightage,0);
+        return `<div class="card mb-16 filterable-item">
+          <div class="card-header"><span class="card-title flex items-center gap-8"><span class="avatar" style="width:28px;height:28px;font-size:.7rem">${emp?.avatar||'?'}</span>${emp?.name||'Unknown'}</span><span class="badge ${fullW===100?'badge-success':'badge-warning'}">Total: ${fullW}%</span></div>
+          ${goals.map(g=>`<div class="goal-card pending">
+            <div class="goal-card-header"><div><div class="goal-title">${g.title}${g.sharedGoal?' <span class="badge badge-purple">Shared</span>':''}</div><div class="goal-meta mt-4"><span class="chip">${g.thrustArea}</span><span class="chip">${uomLabel(g.uom)}</span><span class="chip">Target: ${g.uom==='timeline'?formatDate(g.target):formatNumber(g.target)}</span><span class="chip font-600">W: ${g.weightage}%</span></div></div></div>
+            ${g.description?`<p class="text-sm text-secondary mb-8">${g.description}</p>`:''}
+            <div class="goal-actions">
+              <button class="btn btn-sm btn-success" onclick="approveGoal('${g.id}')">Approve</button>
+              <button class="btn btn-sm btn-secondary" onclick="openInlineEdit('${g.id}')">Edit</button>
+              <button class="btn btn-sm btn-danger" onclick="openReject('${g.id}')">Return</button>
+            </div>
+          </div>`).join('')}
+          <div class="goal-actions mt-16"><button class="btn btn-success" onclick="approveAll('${empId}')">Approve All (${goals.length})</button></div>
+        </div>`;
+      }).join('')}`;
+}
+
+function approveGoal(id){
+  const g=DB.Goals.getById(id);if(!g)return;
+  g.status='approved';g.approvedAt=new Date().toISOString().split('T')[0];g.approvedBy=me.id;
+  DB.Goals.upsert(g);
+  DB.Audit.log('Goal approved','goal',id,me.id,`"${g.title}" approved.`);
+  DB.Notifications.add(g.employeeId,`${me.name} approved your goal "${g.title}".`,'success');
+  showToast('Goal approved','success'); navigateTo('approvals');
+}
+function approveAll(empId){
+  const goals=DB.Goals.getPendingApproval(me.id).filter(g=>g.employeeId===empId);
+  goals.forEach(g=>approveGoal(g.id)); navigateTo('approvals');
+}
+function openInlineEdit(id){
+  editGoalId=id;const g=DB.Goals.getById(id);if(!g)return;
+  document.getElementById('emGoalTitle').textContent=g.title;
+  document.getElementById('emTarget').value=g.target;
+  document.getElementById('emWeight').value=g.weightage;
+  openModal('editModal');
+}
+function saveInlineEdit(){
+  const g=DB.Goals.getById(editGoalId);if(!g)return;
+  const t=document.getElementById('emTarget').value;
+  const w=parseInt(document.getElementById('emWeight').value);
+  if(w<10){showToast('Min weightage is 10%','error');return;}
+  const old=`Target: ${g.target}, W: ${g.weightage}%`;
+  g.target=g.uom==='timeline'?t:Number(t); g.weightage=w;
+  DB.Goals.upsert(g);
+  DB.Audit.log('Goal edited by manager','goal',g.id,me.id,`Changed from ${old} to Target: ${g.target}, W: ${g.weightage}%`);
+  closeModal('editModal'); showToast('Goal updated','success'); navigateTo('approvals');
+}
+function openReject(id){rejectGoalId=id;document.getElementById('rejectReason').value='';openModal('rejectModal');}
+function confirmReject(){
+  const g=DB.Goals.getById(rejectGoalId);if(!g)return;
+  const reason=document.getElementById('rejectReason').value.trim();
+  g.status='rejected';DB.Goals.upsert(g);
+  DB.Audit.log('Goal returned','goal',g.id,me.id,reason||'Returned for rework.');
+  DB.Notifications.add(g.employeeId,`Goal "${g.title}" returned by ${me.name}: ${reason||'Please revise.'}`,'warning');
+  closeModal('rejectModal');showToast('Goal returned for rework','info');navigateTo('approvals');
+}
+
+function renderCheckinView(el){
+  const cycles=DB.Cycles.get();
+  el.innerHTML=`<div class="page-header"><h1>Quarterly Check-ins</h1><p>Review team progress and add feedback</p></div>
+    <div class="quarter-tabs mb-24">${['Q1','Q2','Q3','Q4'].map(q=>`<button class="quarter-btn ${q===activeQuarter?'active':''}" onclick="activeQuarter='${q}';navigateTo('checkins')">${q}</button>`).join('')}</div>
+    ${team.map(emp=>{
+      const eg=DB.Goals.getByEmployee(emp.id).filter(g=>g.status==='approved');
+      if(!eg.length) return '';
+      const sc=DB.Scoring.overallScore(eg,activeQuarter);
+      return `<div class="card mb-16"><div class="card-header"><span class="card-title flex items-center gap-12"><span class="avatar" style="width:30px;height:30px;font-size:.75rem">${emp.avatar}</span>${emp.name}</span>${sc!==null?`<div class="score-ring ${DB.Scoring.label(sc).cls}" style="width:50px;height:50px;font-size:.8rem">${sc.toFixed(0)}%</div>`:''}</div>
+        <div class="table-wrap"><table><thead><tr><th>Goal</th><th>Target</th><th>Actual</th><th>Score</th><th>Action</th></tr></thead><tbody>
+          ${eg.map(g=>{
+            const ach=g.achievements?.[activeQuarter];
+            const s=DB.Scoring.compute(g,activeQuarter);
+            return `<tr><td><div class="font-600 text-sm">${g.title}</div><div class="text-xs text-muted">${g.thrustArea} · W:${g.weightage}%</div></td><td>${g.uom==='timeline'?formatDate(g.target):formatNumber(g.target)}</td><td>${ach?.actual!==null&&ach?.actual!==undefined?(g.uom==='timeline'?formatDate(ach.actual):formatNumber(ach.actual)):'—'}</td><td>${s!==null?`<span class="font-600">${s.toFixed(0)}%</span>`:'-'}</td><td><button class="btn btn-sm btn-secondary" onclick="openCheckin('${g.id}','${emp.id}','${emp.name}')">Comment</button></td></tr>`;
+          }).join('')}
+        </tbody></table></div></div>`;
+    }).join('')||'<div class="empty-state card"><div class="empty-text text-muted">No approved goals to review.</div></div>'}`;
+}
+
+function openCheckin(gId,eId,eName){
+  ciGoalId=gId;ciEmpId=eId;
+  const g=DB.Goals.getById(gId);
+  document.getElementById('ciInfo').textContent=`${eName} — ${g?.title||''} (${activeQuarter})`;
+  document.getElementById('ciComment').value='';
+  openModal('ciModal');
+}
+function saveCheckin(){
+  const comment=document.getElementById('ciComment').value.trim();
+  if(!comment){showToast('Enter a comment','error');return;}
+  DB.Checkins.create({goalId:ciGoalId,employeeId:ciEmpId,managerId:me.id,quarter:activeQuarter,comment});
+  DB.Audit.log('Check-in comment added','checkin',ciGoalId,me.id,`${activeQuarter}: ${comment.substring(0,80)}`);
+  DB.Notifications.add(ciEmpId,`${me.name} added a ${activeQuarter} check-in comment on your goal.`,'info');
+  closeModal('ciModal');showToast('Check-in saved','success');navigateTo('checkins');
+}
+
+function renderShared(el){
+  el.innerHTML=`<div class="page-header flex justify-between items-center"><div><h1>Shared Goals</h1><p>Push departmental KPIs to your team</p></div><button class="btn btn-primary" onclick="openSharedModal()">+ Push Shared Goal</button></div>
+    <div class="card"><p class="text-sm text-secondary">Shared goals are pushed to selected employees. They can adjust weightage only; title and target remain read-only. Achievement syncs from the primary owner.</p></div>`;
+}
+function openSharedModal(){
+  const sel=document.getElementById('sgThrust');
+  sel.innerHTML='<option value="">Select…</option>'+DB.ThrustAreas.getAll().map(t=>`<option>${t}</option>`).join('');
+  document.getElementById('sgTitle').value='';document.getElementById('sgDesc').value='';document.getElementById('sgTarget').value='';
+  document.getElementById('sgEmployees').innerHTML=team.map(e=>`<label class="flex items-center gap-8 mb-8" style="cursor:pointer"><input type="checkbox" value="${e.id}" class="sg-emp-cb"/><span class="text-sm">${e.name} (${e.designation})</span></label>`).join('');
+  openModal('sharedModal');
+}
+function pushSharedGoal(){
+  const thrust=document.getElementById('sgThrust').value;
+  const title=document.getElementById('sgTitle').value.trim();
+  const desc=document.getElementById('sgDesc').value.trim();
+  const uom=document.getElementById('sgUom').value;
+  const target=document.getElementById('sgTarget').value;
+  const empIds=[...document.querySelectorAll('.sg-emp-cb:checked')].map(c=>c.value);
+  if(!thrust||!title||!target||!empIds.length){showToast('Fill all fields and select employees','error');return;}
+  empIds.forEach(eId=>{
+    DB.Goals.create({employeeId:eId,thrustArea:thrust,title,description:desc,uom,target:uom==='timeline'?target:Number(target),weightage:10,status:'submitted',quarter:DB.Cycles.get().currentYear,sharedGoal:true,primaryOwnerId:me.id});
+    DB.Notifications.add(eId,`${me.name} pushed a shared goal: "${title}". Review and adjust weightage.`,'info');
+  });
+  DB.Audit.log('Shared goal pushed','goal','shared',me.id,`"${title}" pushed to ${empIds.length} employee(s).`);
+  closeModal('sharedModal');showToast(`Shared goal pushed to ${empIds.length} employee(s)`,'success');
+}
+
+function renderNotifs(el){
+  const notifs=DB.Notifications.getForUser(me.id);
+  el.innerHTML=`<div class="page-header flex justify-between items-center"><div><h1>Notifications</h1></div><button class="btn btn-sm btn-secondary" onclick="DB.Notifications.markAllRead('${me.id}');navigateTo('notifications')">Mark all read</button></div>
+    ${notifs.length===0?'<div class="empty-state card"><div class="empty-text text-muted">No notifications</div></div>'
+      :notifs.map(n=>`<div class="goal-card ${n.read?'':'pending'}" style="padding:14px;margin-bottom:6px"><div class="flex justify-between items-center"><span class="text-sm">${n.message}</span><span class="text-xs text-muted">${timeAgo(n.createdAt)}</span></div></div>`).join('')}`;
+}
+function filterUI(q){
+  const query=q.toLowerCase();
+  document.querySelectorAll('.filterable-item').forEach(el=>{el.style.display=el.textContent.toLowerCase().includes(query)?'':'none';});
+}
+</script>
+</body>
+</html>
